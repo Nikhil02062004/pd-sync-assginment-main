@@ -1,118 +1,68 @@
 # Pipedrive Data Synchronization
 
-A robust TypeScript solution for synchronizing contact data from local JSON payloads to Pipedrive CRM using dynamic field mappings.
+Assignment implementation for syncing contact/person records to Pipedrive CRM from a local JSON payload based on dynamic field mappings.
 
----
+## Quick Start
 
-## 🚀 Getting Started
-
-### 1. Prerequisites
-- Node.js (v18 or higher recommended)
-- npm or pnpm
-
-### 2. Install Dependencies
+### 1. Install Dependencies
 ```bash
 npm install
 ```
 
-### 3. Environment Configuration
-Create a `.env` file in the root directory (or copy from `.env.example`):
-```bash
-cp .env.example .env
-```
-
-Add your Pipedrive credentials:
+### 2. Environment Variables
+Create a `.env` file in the project root:
 ```env
-PIPEDRIVE_API_KEY=your_pipedrive_api_token_here
-PIPEDRIVE_COMPANY_DOMAIN=your_company_domain_here
+PIPEDRIVE_API_KEY=your_pipedrive_api_token
+PIPEDRIVE_COMPANY_DOMAIN=your_company_domain # optional
 ```
+A `.env.example` file is provided as reference.
 
-> **Note**: `PIPEDRIVE_COMPANY_DOMAIN` is optional. If omitted, the client defaults to `https://api.pipedrive.com/v1`.
-
-### 4. Run the Synchronization
+### 3. Run Sync
 ```bash
-npm run build
 npm start
-# Or directly via ts-node:
+# or during development:
 npm run dev
 ```
 
-### 5. Run the Test Suite
+### 4. Run Tests
 ```bash
 npm test
 ```
 
----
+## How It Works
 
-## 🏗️ Architecture & Project Structure
+The main function `syncPdPerson()` (`src/index.ts`):
+1. Reads input records (`src/mappings/inputData.json`) and mapping definitions (`src/mappings/mappings.json`).
+2. Extracts and transforms values into Pipedrive's Person format (handles contact arrays, address strings, nested keys, and aliases).
+3. Searches Pipedrive for an existing Person with the mapped name via `GET /v1/persons/search`.
+4. If found: updates the existing record via `PUT /v1/persons/:id`.
+5. If not found: creates a new record via `POST /v1/persons`.
+6. Returns the updated/created `PipedrivePerson` object.
 
-```
-src/
-├── types/
-│   ├── pipedrive.ts          # Pipedrive Person, Owner, Organization, Contact Info types
-│   ├── mapping.ts            # FieldMapping, InputData, PipedrivePersonPayload interfaces
-│   └── api.ts                # API Response envelopes, Search structures, Client config
-├── utils/
-│   ├── errors.ts             # Custom typed error classes (ValidationError, MappingError, PipedriveApiError)
-│   └── mapper.ts             # Dot-notation path resolution, alias fallbacks, contact normalizers
-├── services/
-│   └── pipedriveClient.ts    # REST API client with retry logic for 429 rate limits and 5xx errors
-└── index.ts                  # Main syncPdPerson() implementation and execution entry point
-tests/
-├── mapper.test.ts            # Unit tests for field mapping and path resolution
-├── pipedriveClient.test.ts   # Unit/Mock tests for Pipedrive API client & retries
-└── syncPdPerson.test.ts      # End-to-end sync tests (create vs update flows)
-```
+## Edge Cases Handled
 
----
+1. **Path mismatch and aliases in input data**:
+   - The mapping may define `phone.home`, but the payload might store it under `phoneNumber.home` or use `emailAdress` vs `email`.
+   - The mapper helper checks direct dot-notated paths and falls back to common key aliases without throwing `undefined` reference errors.
 
-## 🔍 Synchronization Flow
+2. **Pipedrive contact field structures**:
+   - Pipedrive requires `phone` and `email` as array of objects: `[{ value, label, primary }]`.
+   - The formatter handles raw strings, string arrays, or labeled objects and normalizes them into Pipedrive's required array schema.
 
-```
-Start
-  │
-  ▼
-1. Validate environment variables (PIPEDRIVE_API_KEY)
-  │
-  ▼
-2. Build Pipedrive Person payload from inputData.json via mappings.json
-  │
-  ▼
-3. Identify person name from mapped fields
-  │
-  ▼
-4. Check if Person exists in Pipedrive (GET /v1/persons/search?term={name}&exact_match=true)
-  │
-  ├─► YES (Found) ──► Update existing Person (PUT /v1/persons/{id})
-  │
-  └─► NO (Not found) ──► Create new Person (POST /v1/persons)
-  │
-  ▼
-5. Log & Return PipedrivePerson object
-  │
-  ▼
-End
-```
+3. **Multiple search matches**:
+   - If `/persons/search` returns multiple exact name matches, the client compares secondary identifiers (email / phone) to match the right record.
 
----
+4. **Rate limiting (429) and network retries**:
+   - API calls automatically retry on HTTP 429 status (reading `Retry-After` header) and transient 5xx errors with exponential backoff and jitter.
 
-## 🛡️ Edge Cases Identified & Handled
+5. **Split name mappings**:
+   - Handles payloads where first and last names are mapped separately (`first_name` and `last_name`) by combining them into a full name for identification.
 
-1. **Nested Path Discrepancies & Aliases (`phone.home` vs `phoneNumber.home`)**:
-   - `mappings.json` specifies `"inputKey": "phone.home"` while `inputData.json` has `"phoneNumber": { "home": "..." }`.
-   - `getNestedValue` safely traverses dot-notated paths and includes alias fallbacks (`phone` ↔ `phoneNumber`, `email` ↔ `emailAdress` / `emailAddress`) before returning `undefined`.
+## Project Structure
 
-2. **Contact Fields Format Compliance**:
-   - Pipedrive requires `phone` and `email` as arrays of `{ value: string, label: string, primary: boolean }`.
-   - `formatContactField` normalizes plain strings, string arrays, or labeled objects into compliant contact structures with proper labels (e.g. `home`, `work`, `mobile`).
-
-3. **Search Matching & Disambiguation**:
-   - Handles exact case-insensitive matches against `/v1/persons/search`.
-   - When multiple persons share the same name, secondary attributes (email/phone) are used to disambiguate the correct record with informative logging.
-
-4. **API Rate Limiting (HTTP 429) & Network Resilience**:
-   - Pipedrive API enforces Token-Based Rate Limits (HTTP 429).
-   - `PipedriveClient` implements automatic retries with jittered exponential backoff and inspects the `Retry-After` response header.
-
-5. **Dynamic & Missing Name Mappings**:
-   - Resolves composite names from separate `first_name` and `last_name` mappings if `name` is not explicitly mapped, with clear pre-flight validation errors if no name can be found.
+- `src/index.ts` - Main sync orchestrator (`syncPdPerson`)
+- `src/services/pipedriveClient.ts` - Pipedrive REST API client with retry logic
+- `src/utils/mapper.ts` - Data transformation, dot-notation resolver, and field normalizers
+- `src/utils/errors.ts` - Domain error classes
+- `src/types/` - TypeScript type definitions
+- `tests/` - Unit and integration test suite

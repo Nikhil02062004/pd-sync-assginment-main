@@ -7,24 +7,15 @@ import { PipedriveClient } from "./services/pipedriveClient";
 import { AppError, ValidationError } from "./utils/errors";
 import { buildPipedrivePersonPayload, findMappedName } from "./utils/mapper";
 
-// Load environment variables from .env file
 dotenv.config();
 
 /**
- * Synchronizes person data from a local JSON source to Pipedrive using configurable field mappings.
+ * Sync person data from input JSON to Pipedrive using the mapping configuration.
  *
- * Flow:
- * 1. Validates environment configuration and input parameters.
- * 2. Resolves field mappings and builds the Pipedrive Person payload.
- * 3. Identifies the person's name from mapped fields.
- * 4. Checks whether a Pipedrive Person with that name already exists:
- *    - If FOUND: Updates the existing Person with mapped attributes.
- *    - If NOT FOUND: Creates a new Person with mapped attributes.
- * 5. Returns the resulting PipedrivePerson object.
- *
- * @param customInputData Optional custom input data object (defaults to src/mappings/inputData.json)
- * @param customMappings Optional custom mappings array (defaults to src/mappings/mappings.json)
- * @returns Promise resolving to the synchronized PipedrivePerson
+ * 1. Validates API credentials and input data.
+ * 2. Maps input fields to Pipedrive person payload.
+ * 3. Searches Pipedrive to check if person exists by name.
+ * 4. Updates existing person or creates a new one.
  */
 export const syncPdPerson = async (
   customInputData?: InputData,
@@ -37,37 +28,34 @@ export const syncPdPerson = async (
     const apiKey = process.env.PIPEDRIVE_API_KEY;
     const companyDomain = process.env.PIPEDRIVE_COMPANY_DOMAIN;
 
-    console.log("[syncPdPerson] Starting Pipedrive Person synchronization...");
+    console.log("[syncPdPerson] Starting sync process...");
 
-    // Validate API credentials
     if (!apiKey || !apiKey.trim()) {
       throw new ValidationError(
         "PIPEDRIVE_API_KEY is not defined. Please add PIPEDRIVE_API_KEY to your .env file."
       );
     }
 
-    // 1. Build Pipedrive Person Payload according to mapping rules
+    // Build person payload from mappings
     const payload = buildPipedrivePersonPayload(rawInput, mappingsList);
 
-    // 2. Resolve the person's name (required for search & identification)
+    // Resolve name to search and identify person
     const personName = payload.name || findMappedName(rawInput, mappingsList);
     if (!personName) {
       throw new ValidationError(
-        "Unable to determine person name from input data. Ensure a field is mapped to 'name' or provides a valid name.",
+        "Unable to determine person name from input data. Ensure a field is mapped to 'name'.",
         "name"
       );
     }
 
-    // Ensure payload has the resolved name
     payload.name = personName;
 
-    // 3. Initialize Pipedrive API Client
     const client = new PipedriveClient({
       apiKey,
       companyDomain,
     });
 
-    // Secondary disambiguation criteria if available (e.g. email / phone)
+    // Extract secondary fields for disambiguation if multiple matches are found
     const secondaryEmail = Array.isArray(payload.email)
       ? payload.email[0]?.value
       : typeof payload.email === "string"
@@ -80,7 +68,7 @@ export const syncPdPerson = async (
       ? payload.phone
       : undefined;
 
-    console.log(`[syncPdPerson] Searching for existing Pipedrive Person with name: "${personName}"...`);
+    console.log(`[syncPdPerson] Searching for existing person: "${personName}"...`);
     const existingPerson = await client.searchPersonByName(personName, {
       email: secondaryEmail,
       phone: secondaryPhone,
@@ -89,22 +77,20 @@ export const syncPdPerson = async (
     let resultPerson: PipedrivePerson;
 
     if (existingPerson) {
-      // Branch: Existing Person found -> Update
       console.log(
-        `[syncPdPerson] Found existing Person (ID: ${existingPerson.id}, Name: "${existingPerson.name}"). Updating person...`
+        `[syncPdPerson] Found existing person (ID: ${existingPerson.id}, Name: "${existingPerson.name}"). Updating...`
       );
       resultPerson = await client.updatePerson(existingPerson.id, payload);
       console.log(
-        `[syncPdPerson] Successfully updated Pipedrive Person (ID: ${resultPerson.id}).`
+        `[syncPdPerson] Successfully updated person (ID: ${resultPerson.id}).`
       );
     } else {
-      // Branch: Person not found -> Create new
       console.log(
-        `[syncPdPerson] No existing Person found with name "${personName}". Creating new Person...`
+        `[syncPdPerson] No existing person found with name "${personName}". Creating new person...`
       );
       resultPerson = await client.createPerson(payload);
       console.log(
-        `[syncPdPerson] Successfully created new Pipedrive Person (ID: ${resultPerson.id}).`
+        `[syncPdPerson] Successfully created person (ID: ${resultPerson.id}).`
       );
     }
 
@@ -113,13 +99,12 @@ export const syncPdPerson = async (
     if (error instanceof AppError) {
       console.error(`[syncPdPerson] ${error.name}: ${error.message}`);
     } else {
-      console.error(`[syncPdPerson] Unexpected error occurred:`, error);
+      console.error(`[syncPdPerson] Error during sync:`, error);
     }
     throw error;
   }
 };
 
-// Execute if run directly
 if (require.main === module) {
   (async () => {
     try {

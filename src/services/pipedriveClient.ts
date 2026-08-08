@@ -3,10 +3,6 @@ import type { PipedrivePersonPayload } from "../types/mapping";
 import type { PipedrivePerson } from "../types/pipedrive";
 import { PipedriveApiError, ValidationError } from "../utils/errors";
 
-/**
- * Pipedrive API Client for interacting with Pipedrive REST API v1.
- * Supports searching, creating, and updating Person records with built-in retry and error handling.
- */
 export class PipedriveClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
@@ -24,12 +20,10 @@ export class PipedriveClient {
     this.maxRetries = config.maxRetries ?? 3;
     this.retryDelayMs = config.retryDelayMs ?? 1000;
 
-    // Determine base URL
     if (config.baseUrl) {
       this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     } else if (config.companyDomain && config.companyDomain.trim()) {
       let domain = config.companyDomain.trim();
-      // Remove protocol or pipedrive.com suffix if provided
       domain = domain.replace(/^https?:\/\//, "").replace(/\.pipedrive\.com.*$/, "");
       this.baseUrl = `https://${domain}.pipedrive.com/api/v1`;
     } else {
@@ -37,16 +31,10 @@ export class PipedriveClient {
     }
   }
 
-  /**
-   * Helper method to sleep for a given duration.
-   */
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  /**
-   * Constructs the full URL with the api_token query parameter.
-   */
   private buildUrl(endpoint: string, queryParams: Record<string, string | number | boolean> = {}): string {
     const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
     const url = new URL(`${this.baseUrl}${cleanEndpoint}`);
@@ -63,7 +51,7 @@ export class PipedriveClient {
   }
 
   /**
-   * Executes an HTTP request with exponential backoff retry for rate limits (429) and transient errors (5xx).
+   * Internal request wrapper handling authentication, JSON serialization, and retry logic for 429 & 5xx.
    */
   private async request<T>(
     endpoint: string,
@@ -92,7 +80,7 @@ export class PipedriveClient {
           body: body ? JSON.stringify(body) : undefined,
         });
 
-        // Handle Rate Limit (HTTP 429)
+        // 429 Rate Limit
         if (response.status === 429) {
           attempt++;
           if (attempt > this.maxRetries) {
@@ -103,19 +91,19 @@ export class PipedriveClient {
             );
           }
 
-          const retryAfterHeader = response.headers.get("Retry-After");
-          const waitTime = retryAfterHeader
-            ? parseInt(retryAfterHeader, 10) * 1000
+          const retryAfter = response.headers.get("Retry-After");
+          const waitTime = retryAfter
+            ? parseInt(retryAfter, 10) * 1000
             : this.retryDelayMs * Math.pow(2, attempt - 1) + Math.random() * 500;
 
           console.warn(
-            `[PipedriveClient] Rate limited on ${endpoint}. Retrying in ${waitTime}ms (Attempt ${attempt}/${this.maxRetries})...`
+            `[PipedriveClient] Rate limited on ${endpoint}. Retrying in ${Math.round(waitTime)}ms (Attempt ${attempt}/${this.maxRetries})...`
           );
           await this.sleep(waitTime);
           continue;
         }
 
-        // Handle Transient Server Errors (HTTP 500, 502, 503, 504)
+        // 5xx Server errors
         if (response.status >= 500 && response.status <= 504) {
           attempt++;
           if (attempt > this.maxRetries) {
@@ -128,7 +116,7 @@ export class PipedriveClient {
 
           const waitTime = this.retryDelayMs * Math.pow(2, attempt - 1) + Math.random() * 500;
           console.warn(
-            `[PipedriveClient] Server error ${response.status} on ${endpoint}. Retrying in ${waitTime}ms (Attempt ${attempt}/${this.maxRetries})...`
+            `[PipedriveClient] Server error ${response.status} on ${endpoint}. Retrying in ${Math.round(waitTime)}ms (Attempt ${attempt}/${this.maxRetries})...`
           );
           await this.sleep(waitTime);
           continue;
@@ -136,7 +124,6 @@ export class PipedriveClient {
 
         const data = (await response.json()) as PipedriveApiResponse<T>;
 
-        // Handle client errors (4xx) or API-level error responses
         if (!response.ok || !data.success) {
           const errorMessage =
             data.error || `HTTP ${response.status}: ${response.statusText}`;
@@ -173,16 +160,11 @@ export class PipedriveClient {
       }
     }
 
-    throw new PipedriveApiError("Request failed unexpectedly", 0, endpoint);
+    throw new PipedriveApiError("Request failed", 0, endpoint);
   }
 
   /**
-   * Searches for an existing Pipedrive Person by exact name match.
-   * Disambiguates between multiple results if secondary identifiers (email/phone) are provided.
-   *
-   * @param name Person's full name to search for
-   * @param secondaryMatch Optional secondary identifier for disambiguation
-   * @returns The matching PipedrivePerson or null if not found
+   * Search person by name, with fallback disambiguation if multiple items match.
    */
   public async searchPersonByName(
     name: string,
@@ -208,7 +190,7 @@ export class PipedriveClient {
       return null;
     }
 
-    // Filter strictly by exact case-insensitive match on name
+    // Exact case-insensitive match on person name
     const exactMatches = items.filter(
       (item) => item.item.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
@@ -219,10 +201,10 @@ export class PipedriveClient {
 
     let targetItem = exactMatches[0];
 
-    // If multiple exact name matches exist, attempt disambiguation
+    // If multiple exact matches, try matching email or phone
     if (exactMatches.length > 1) {
       console.warn(
-        `[PipedriveClient] Multiple (${exactMatches.length}) exact matches found for person name "${trimmedName}". Attempting disambiguation...`
+        `[PipedriveClient] Multiple (${exactMatches.length}) exact matches found for "${trimmedName}". Disambiguating...`
       );
 
       if (secondaryMatch?.email) {
@@ -244,20 +226,13 @@ export class PipedriveClient {
       }
 
       console.warn(
-        `[PipedriveClient] Selected Pipedrive Person ID: ${targetItem.item.id} for name "${trimmedName}".`
+        `[PipedriveClient] Selected Pipedrive Person ID: ${targetItem.item.id}`
       );
     }
 
-    // Retrieve the full PipedrivePerson record
     return this.getPersonById(targetItem.item.id);
   }
 
-  /**
-   * Retrieves a single Pipedrive Person record by its ID.
-   *
-   * @param id The Pipedrive Person ID
-   * @returns Complete PipedrivePerson record
-   */
   public async getPersonById(id: number): Promise<PipedrivePerson> {
     if (!id || typeof id !== "number") {
       throw new ValidationError("Valid numeric Person ID is required");
@@ -274,12 +249,6 @@ export class PipedriveClient {
     return response.data;
   }
 
-  /**
-   * Creates a new Person record in Pipedrive.
-   *
-   * @param payload Person fields to create
-   * @returns The newly created PipedrivePerson
-   */
   public async createPerson(payload: PipedrivePersonPayload): Promise<PipedrivePerson> {
     if (!payload || Object.keys(payload).length === 0) {
       throw new ValidationError("Payload cannot be empty when creating a Person");
@@ -291,19 +260,12 @@ export class PipedriveClient {
     });
 
     if (!response.data) {
-      throw new PipedriveApiError("Failed to create Person: Empty data received", 500, "/persons");
+      throw new PipedriveApiError("Failed to create Person: Empty response", 500, "/persons");
     }
 
     return response.data;
   }
 
-  /**
-   * Updates an existing Person record in Pipedrive.
-   *
-   * @param id The Pipedrive Person ID to update
-   * @param payload Person fields to update
-   * @returns The updated PipedrivePerson
-   */
   public async updatePerson(
     id: number,
     payload: PipedrivePersonPayload
@@ -323,7 +285,7 @@ export class PipedriveClient {
 
     if (!response.data) {
       throw new PipedriveApiError(
-        `Failed to update Person ${id}: Empty data received`,
+        `Failed to update Person ${id}: Empty response`,
         500,
         `/persons/${id}`
       );

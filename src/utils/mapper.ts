@@ -2,9 +2,7 @@ import type { FieldMapping, InputData, PipedrivePersonPayload } from "../types/m
 import type { PipedriveContactInfo } from "../types/pipedrive";
 import { MappingError } from "./errors";
 
-/**
- * Common field aliases for intelligent fallback resolution.
- */
+// Common key aliases to handle typos or variation across data sources
 const ALIAS_MAP: Record<string, string[]> = {
   phone: ["phoneNumber", "phones", "phone_number", "contact_number", "mobile"],
   phoneNumber: ["phone", "phones", "phone_number", "contact_number", "mobile"],
@@ -17,12 +15,8 @@ const ALIAS_MAP: Record<string, string[]> = {
 };
 
 /**
- * Safely extracts a value from a nested object using a dot-notated path (e.g. 'address.city', 'phoneNumber.home').
- * Includes alias resolution fallback for common naming differences.
- *
- * @param obj The source data object
- * @param path Dot-separated path string
- * @returns The resolved value, or undefined if not found
+ * Safely extracts a value from a nested object via dot path (e.g. 'address.city').
+ * Falls back to known key aliases if not found directly.
  */
 export function getNestedValue(obj: Record<string, any> | undefined | null, path: string): any {
   if (!obj || typeof obj !== "object" || !path) {
@@ -47,8 +41,7 @@ export function getNestedValue(obj: Record<string, any> | undefined | null, path
     return current;
   }
 
-  // 2. Intelligent alias resolution fallback
-  // Example: path is "phone.home" but object has "phoneNumber": { "home": "..." }
+  // 2. Alias fallback (e.g. path is "phone.home", but object has "phoneNumber": { "home": "..." })
   const firstKey = parts[0];
   const aliases = ALIAS_MAP[firstKey] || [];
 
@@ -77,12 +70,8 @@ export function getNestedValue(obj: Record<string, any> | undefined | null, path
 }
 
 /**
- * Formats phone or email values into Pipedrive's expected ContactInfo array format:
- * `[{ value: string, label?: string, primary?: boolean }]`
- *
- * @param value Raw value (string, object with labeled keys, array of strings/objects)
- * @param defaultLabel Default label to apply (e.g. 'work', 'home', 'mobile')
- * @returns Standardized PipedriveContactInfo array or undefined
+ * Normalizes phone or email inputs into Pipedrive's array format:
+ * [{ value: string, label?: string, primary?: boolean }]
  */
 export function formatContactField(
   value: any,
@@ -92,7 +81,7 @@ export function formatContactField(
     return undefined;
   }
 
-  // Case 1: Single string
+  // Single string / number
   if (typeof value === "string" || typeof value === "number") {
     const stringVal = String(value).trim();
     if (!stringVal) return undefined;
@@ -105,7 +94,7 @@ export function formatContactField(
     ];
   }
 
-  // Case 2: Array
+  // Array of strings or contact objects
   if (Array.isArray(value)) {
     const list: PipedriveContactInfo[] = [];
     for (let i = 0; i < value.length; i++) {
@@ -130,7 +119,7 @@ export function formatContactField(
     return list.length > 0 ? list : undefined;
   }
 
-  // Case 3: Object with labeled keys (e.g. { home: "123-456", work: "789-012" })
+  // Object with labeled keys (e.g. { home: "123", work: "456" })
   if (typeof value === "object") {
     const list: PipedriveContactInfo[] = [];
     const keys = Object.keys(value);
@@ -152,10 +141,7 @@ export function formatContactField(
 }
 
 /**
- * Formats address information into a formatted string for Pipedrive postal_address.
- *
- * @param value String or structured address object
- * @returns Formatted address string or undefined
+ * Formats address object or string into a single line postal_address string.
  */
 export function formatAddressField(value: any): string | undefined {
   if (value === undefined || value === null || value === "") {
@@ -182,11 +168,7 @@ export function formatAddressField(value: any): string | undefined {
 }
 
 /**
- * Discovers and extracts the person's name using mappings and fallback strategies.
- *
- * @param inputData The source input data
- * @param mappings Field mapping configuration
- * @returns The resolved person name or undefined
+ * Finds person name from mapping rules or standard fallback fields.
  */
 export function findMappedName(
   inputData: InputData,
@@ -196,7 +178,7 @@ export function findMappedName(
     return undefined;
   }
 
-  // 1. Look for mapping with pipedriveKey === "name"
+  // 1. Explicit name mapping
   const nameMapping = mappings.find(
     (m) => m.pipedriveKey?.trim().toLowerCase() === "name"
   );
@@ -208,7 +190,7 @@ export function findMappedName(
     }
   }
 
-  // 2. Look for separate first_name and last_name mappings
+  // 2. Separate first_name and last_name mappings
   const firstNameMapping = mappings.find(
     (m) => m.pipedriveKey?.trim().toLowerCase() === "first_name"
   );
@@ -224,7 +206,7 @@ export function findMappedName(
     if (combined) return combined;
   }
 
-  // 3. Fallback to direct name-like keys in inputData
+  // 3. Fallback to common name keys in inputData
   for (const fallbackKey of ["fullName", "name", "full_name", "clientName"]) {
     const val = getNestedValue(inputData, fallbackKey);
     if (val && typeof val === "string" && val.trim()) {
@@ -236,11 +218,7 @@ export function findMappedName(
 }
 
 /**
- * Builds a Pipedrive Person payload from arbitrary input data based on mapping rules.
- *
- * @param inputData The source input data
- * @param mappings Array of field mappings
- * @returns Typed PipedrivePersonPayload ready for Pipedrive API
+ * Transforms raw input data to Pipedrive person payload using mapping list.
  */
 export function buildPipedrivePersonPayload(
   inputData: InputData,
@@ -268,7 +246,7 @@ export function buildPipedrivePersonPayload(
       continue;
     }
 
-    // Determine appropriate label from nested input key (e.g. phone.home -> "home")
+    // Infer contact label if input key is nested (e.g. phone.home -> "home")
     const keyParts = mapping.inputKey.split(".");
     const suggestedLabel = keyParts.length > 1 ? keyParts[keyParts.length - 1] : "work";
 
@@ -305,7 +283,6 @@ export function buildPipedrivePersonPayload(
       }
 
       default:
-        // Generic / Custom / Other standard fields
         payload[pipedriveKey] = rawValue;
         break;
     }
